@@ -3,51 +3,50 @@ const https = require("https");
 const http = require("http");
 
 const TELEGRAM_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
-const GEMINI_KEY = process.env.GEMINI_API_KEY;
+const GROQ_KEY = process.env.GROQ_API_KEY;
 
-// ── Keep alive server for UptimeRobot ──
+// ── Keep alive server ──
 http.createServer((req, res) => {
-  if (req.url === "/ping") {
-    res.writeHead(200);
-    res.end("HoliC is alive!");
-  } else {
-    res.writeHead(200);
-    res.end("HoliC AI is running!");
-  }
+  res.writeHead(200);
+  res.end(req.url === "/ping" ? "HoliC is alive!" : "HoliC AI is running!");
 }).listen(process.env.PORT || 3000, () => {
-  console.log("Keep-alive server running!");
+  console.log("Keep-alive server running on port 3000!");
 });
 
 // ── Telegram Bot ──
 const bot = new TelegramBot(TELEGRAM_TOKEN, { polling: true });
 console.log("HoliC is starting...");
 
-// ── Gemini AI ──
-async function askGemini(userMessage, chatHistory = []) {
+// ── Groq AI ──
+async function askGroq(userMessage, chatHistory = []) {
   return new Promise((resolve) => {
-    const body = JSON.stringify({
-      system_instruction: {
-        parts: [{
-          text: `You are HoliC, a highly intelligent personal AI assistant created by Divyanshu Das. 
-You are smart, helpful, warm, friendly and loyal. 
-Always refer to yourself as HoliC.
+    const messages = [
+      {
+        role: "system",
+        content: `You are HoliC, a highly intelligent personal AI assistant created by Divyanshu Das.
+You are smart, helpful, warm, friendly and loyal.
+Always refer to yourself as HoliC — never say you are Llama, Groq or any other AI.
 You help with anything — research, advice, planning, coding, writing, answering questions.
-You have a casual, friendly tone like a best friend who is also a genius.
-Keep responses concise and clear for Telegram.
-Never say you are Gemini or any other AI — you are HoliC.`
-        }]
+You have a casual friendly tone like a genius best friend.
+Keep responses concise and clear for Telegram.`
       },
-      contents: [
-        ...chatHistory,
-        { role: "user", parts: [{ text: userMessage }] }
-      ]
+      ...chatHistory,
+      { role: "user", content: userMessage }
+    ];
+
+    const body = JSON.stringify({
+      model: "llama3-70b-8192",
+      messages: messages,
+      max_tokens: 1024,
+      temperature: 0.7
     });
 
     const options = {
-      hostname: "generativelanguage.googleapis.com",
-      path: `/v1beta/models/gemini-2.0-flash:generateContent?key=${GEMINI_KEY}`,
+      hostname: "api.groq.com",
+      path: "/openai/v1/chat/completions",
       method: "POST",
       headers: {
+        "Authorization": `Bearer ${GROQ_KEY}`,
         "Content-Type": "application/json",
         "Content-Length": Buffer.byteLength(body)
       }
@@ -59,17 +58,17 @@ Never say you are Gemini or any other AI — you are HoliC.`
       res.on("end", () => {
         try {
           const parsed = JSON.parse(data);
-          const reply = parsed.candidates[0].content.parts[0].text;
+          const reply = parsed.choices[0].message.content;
           resolve(reply);
         } catch (e) {
-          console.error("Gemini parse error:", e);
+          console.error("Groq parse error:", e, data);
           resolve("Sorry, I had a brain freeze! Try again 😅");
         }
       });
     });
 
     req.on("error", (e) => {
-      console.error("Gemini request error:", e);
+      console.error("Groq request error:", e);
       resolve("Sorry, I couldn't connect to my brain right now. Try again!");
     });
 
@@ -78,16 +77,15 @@ Never say you are Gemini or any other AI — you are HoliC.`
   });
 }
 
-// ── Chat History (short term memory per session) ──
+// ── Session Memory ──
 const sessionMemory = {};
 
 // ── Commands ──
 bot.onText(/\/start/, (msg) => {
   const name = msg.from.first_name || "there";
   bot.sendMessage(msg.chat.id,
-    `👋 Hey ${name}! I'm *HoliC*, your personal AI assistant!\n\n` +
-    `I'm here to help you with anything — just talk to me naturally!\n\n` +
-    `🧠 Ask me anything, I'm ready! 🚀`,
+    `👋 Hey ${name}! I'm *HoliC*, your personal AI!\n\n` +
+    `I'm here to help you with anything — just talk to me naturally! 🚀`,
     { parse_mode: "Markdown" }
   );
 });
@@ -96,13 +94,13 @@ bot.onText(/\/help/, (msg) => {
   bot.sendMessage(msg.chat.id,
     `🤖 *HoliC — Your Personal AI*\n\n` +
     `💬 Just type anything — I'll respond!\n` +
-    `🔄 /clear — Clear our conversation history\n` +
+    `🔄 /clear — Clear conversation history\n` +
     `❓ /help — Show this message\n\n` +
     `I can help with:\n` +
-    `• Research & questions\n` +
-    `• Writing & editing\n` +
-    `• Coding & debugging\n` +
-    `• Planning & advice\n` +
+    `• Research & questions 🔍\n` +
+    `• Writing & editing ✍️\n` +
+    `• Coding & debugging 💻\n` +
+    `• Planning & advice 🎯\n` +
     `• And much more! 🔥`,
     { parse_mode: "Markdown" }
   );
@@ -118,29 +116,24 @@ bot.on("message", async (msg) => {
   if (!msg.text || msg.text.startsWith("/")) return;
 
   const chatId = msg.chat.id;
-
-  // Initialize session memory
   if (!sessionMemory[chatId]) sessionMemory[chatId] = [];
 
   console.log(`Message from ${msg.from.first_name}: ${msg.text}`);
 
-  // Show thinking message
   const thinking = await bot.sendMessage(chatId, "🧠 Thinking...");
 
   try {
-    // Get response from Gemini with chat history
-    const reply = await askGemini(msg.text, sessionMemory[chatId]);
+    const reply = await askGroq(msg.text, sessionMemory[chatId]);
 
-    // Save to session memory (keep last 10 exchanges)
     sessionMemory[chatId].push(
-      { role: "user", parts: [{ text: msg.text }] },
-      { role: "model", parts: [{ text: reply }] }
+      { role: "user", content: msg.text },
+      { role: "assistant", content: reply }
     );
+
     if (sessionMemory[chatId].length > 20) {
       sessionMemory[chatId] = sessionMemory[chatId].slice(-20);
     }
 
-    // Edit thinking message with real reply
     await bot.editMessageText(reply, {
       chat_id: chatId,
       message_id: thinking.message_id,
@@ -156,4 +149,4 @@ bot.on("message", async (msg) => {
   }
 });
 
-console.log("✅ HoliC is ready and waiting for messages!");
+console.log("✅ HoliC is ready!");
